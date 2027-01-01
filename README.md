@@ -17,7 +17,7 @@ Select Start camera to use the rear camera, Freeze frame to hold the current ima
 
 ## Unsigned IPA
 
-The **Build iPhone IPA** GitHub Actions workflow runs on pushes to `main` or can be started manually from the Actions tab. It builds for a generic physical iOS device with signing disabled, then uploads `EchoScan-unsigned.ipa` as the `EchoScan-unsigned` artifact for seven days.
+The **Build iPhone IPA** GitHub Actions workflow runs only when manually started from the Actions tab. Ask for approval before starting an IPA build. It builds for a generic physical iOS device with signing disabled, then uploads `EchoScan-unsigned.ipa` as the `EchoScan-unsigned` artifact for seven days.
 
 Download the artifact from the completed workflow run. The IPA must be signed with a suitable certificate and provisioning profile before installation on an iPhone. The simulator build is not an IPA.
 
