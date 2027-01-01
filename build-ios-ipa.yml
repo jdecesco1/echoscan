@@ -1,0 +1,46 @@
+name: Build iPhone IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build for iPhone
+        run: |
+          xcodebuild build \
+            -project EchoScan.xcodeproj \
+            -scheme EchoScan \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/EchoScan" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          staging="$(mktemp -d "$RUNNER_TEMP/EchoScan-ipa.XXXXXX")"
+          mkdir "$staging/Payload"
+          app="$RUNNER_TEMP/EchoScan/Build/Products/Release-iphoneos/EchoScan.app"
+          test -x "$app/EchoScan"
+          ditto "$app" "$staging/Payload/EchoScan.app"
+          cd "$staging"
+          zip -q -r "$RUNNER_TEMP/EchoScan-unsigned.ipa" Payload
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: EchoScan-unsigned
+          path: ${{ runner.temp }}/EchoScan-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
