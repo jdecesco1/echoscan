@@ -1,3 +1,4 @@
+import CoreImage
 import CoreVideo
 import SwiftUI
 import Vision
@@ -57,6 +58,118 @@ struct AnatomyPose {
             if hand.count >= 4 { pose.hands.append(hand) }
         }
         return pose
+    }
+}
+
+// A soft mask keeps the camera feed untouched outside detected people and hands.
+enum ScanRegionMask {
+    static func make(buffer: CVPixelBuffer, pose: AnatomyPose) -> CIImage? {
+        guard pose.hasLandmarks else { return nil }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let extent = CGRect(x: 0, y: 0, width: width, height: height)
+        var mask: CIImage?
+
+        if pose.body.count >= 3 {
+            let request = VNGeneratePersonSegmentationRequest()
+            request.qualityLevel = .fast
+            request.outputPixelFormat = kCVPixelFormatType_OneComponent8
+            let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up, options: [:])
+            if (try? handler.perform([request])) != nil,
+               let result = request.results?.first {
+                let image = CIImage(cvPixelBuffer: result.pixelBuffer)
+                if image.extent.width > 0 && image.extent.height > 0 {
+                    mask = image.transformed(by: CGAffineTransform(
+                        scaleX: extent.width / image.extent.width,
+                        y: extent.height / image.extent.height
+                    )).cropped(to: extent)
+                }
+            }
+        }
+
+        // Hand pose also works when the rest of the person is outside the frame.
+        // Fall back to the body landmarks if person segmentation is unavailable.
+        let drawBody = mask == nil && pose.body.count >= 3
+        if !pose.hands.isEmpty || drawBody {
+            if let landmarks = landmarkMask(width: width, height: height, pose: pose, drawBody: drawBody) {
+                if let existing = mask {
+                    mask = landmarks.applyingFilter("CIMaximumCompositing", parameters: [
+                        kCIInputBackgroundImageKey: existing
+                    ])
+                } else {
+                    mask = landmarks
+                }
+            }
+        }
+        guard let mask else { return nil }
+        return mask.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 3])
+            .cropped(to: extent)
+    }
+
+    private static func landmarkMask(width: Int, height: Int, pose: AnatomyPose, drawBody: Bool) -> CIImage? {
+        guard let ctx = CGContext(data: nil, width: width, height: height,
+                                  bitsPerComponent: 8, bytesPerRow: width,
+                                  space: CGColorSpaceCreateDeviceGray(),
+                                  bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        ctx.setFillColor(gray: 0, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.setStrokeColor(gray: 1, alpha: 1)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        func map(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: p.x * CGFloat(width), y: (1 - p.y) * CGFloat(height))
+        }
+        func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            hypot(a.x - b.x, a.y - b.y)
+        }
+        func stroke(_ a: CGPoint, _ b: CGPoint, _ thickness: CGFloat) {
+            ctx.setLineWidth(max(2, thickness))
+            ctx.move(to: a)
+            ctx.addLine(to: b)
+            ctx.strokePath()
+        }
+        func polygon(_ points: [CGPoint]) {
+            guard let first = points.first, points.count >= 3 else { return }
+            ctx.beginPath()
+            ctx.move(to: first)
+            for p in points.dropFirst() { ctx.addLine(to: p) }
+            ctx.closePath()
+            ctx.fillPath()
+        }
+        for hand in pose.hands {
+            let palm = ["w", "t1", "i1", "m1", "r1", "l1"].compactMap { hand[$0].map(map) }
+            polygon(palm)
+            let span = max(10, distance(hand["w"].map(map) ?? .zero,
+                                        hand["m1"].map(map) ?? .zero))
+            for finger in ["t", "i", "m", "r", "l"] {
+                let chain = ["w", finger + "1", finger + "2", finger + "3", finger + "4"]
+                for i in 0..<(chain.count - 1) {
+                    if let a = hand[chain[i]], let b = hand[chain[i + 1]] {
+                        stroke(map(a), map(b), span * (i == 0 ? 0.30 : 0.22))
+                    }
+                }
+            }
+        }
+        if drawBody {
+            let body = pose.body
+            let ls = body["ls"].map(map), rs = body["rs"].map(map)
+            let lh = body["lh"].map(map), rh = body["rh"].map(map)
+            let shoulderWidth = (ls != nil && rs != nil) ? distance(ls!, rs!) : CGFloat(width) * 0.15
+            if let ls, let rs, let lh, let rh { polygon([ls, rs, rh, lh]) }
+            for (a, b) in [("neck", "ls"), ("neck", "rs"), ("ls", "le"), ("le", "lw"),
+                           ("rs", "re"), ("re", "rw"), ("lh", "lk"), ("lk", "la"),
+                           ("rh", "rk"), ("rk", "ra"), ("neck", "root")] {
+                if let p = body[a], let q = body[b] { stroke(map(p), map(q), shoulderWidth * 0.26) }
+            }
+            if let nose = body["nose"] {
+                let p = map(nose), radius = shoulderWidth * 0.23
+                ctx.fillEllipse(in: CGRect(x: p.x - radius, y: p.y - radius,
+                                           width: radius * 2, height: radius * 2))
+            }
+        }
+        guard let image = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: image)
     }
 }
 

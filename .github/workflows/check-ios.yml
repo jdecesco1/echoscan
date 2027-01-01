@@ -1,0 +1,26 @@
+name: Check iOS compilation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Compile for iPhone without packaging
+        run: |
+          xcodebuild build \
+            -project EchoScan.xcodeproj \
+            -scheme EchoScan \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/EchoScan-check" \
+            CODE_SIGNING_ALLOWED=NO

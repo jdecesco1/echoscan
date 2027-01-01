@@ -15,8 +15,13 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
     private var lastFrameTime = CMTime.zero
     private var lastPoseTime = CMTime.zero
     private var latestPose: AnatomyPose?
+    private var scanGain = 0.55
     // Accessed on the main queue.
     private var wanted = false
+
+    func setGain(_ value: Double) {
+        queue.async { [weak self] in self?.scanGain = value }
+    }
 
     func start() {
         wanted = true
@@ -104,22 +109,32 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         if lastFrameTime != .zero && CMTimeGetSeconds(timestamp - lastFrameTime) < 0.1 { return }
         lastFrameTime = timestamp
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        if lastPoseTime == .zero || CMTimeGetSeconds(timestamp - lastPoseTime) >= 0.35 {
+        let poseInterval = latestPose?.hands.isEmpty == false ? 0.0 : 0.3
+        if lastPoseTime == .zero || CMTimeGetSeconds(timestamp - lastPoseTime) >= poseInterval {
             latestPose = AnatomyPose.detect(in: buffer)
             lastPoseTime = timestamp
         }
-        let framePose = latestPose
+        // Refresh the silhouette for each displayed frame so it follows movement.
+        let mask = latestPose.flatMap { ScanRegionMask.make(buffer: buffer, pose: $0) }
+        let framePose = mask == nil ? nil : latestPose
         let input = CIImage(cvPixelBuffer: buffer)
-        let mono = input.applyingFilter("CIColorControls", parameters: [
-            kCIInputSaturationKey: 0,
-            kCIInputContrastKey: 1.7,
-            kCIInputBrightnessKey: -0.08
-        ])
-        let edges = mono.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 1.5])
-        let combined = edges.applyingFilter("CIScreenBlendMode", parameters: [
-            kCIInputBackgroundImageKey: mono
-        ]).cropped(to: input.extent)
-        guard let cg = context.createCGImage(combined, from: input.extent) else { return }
+        var outputImage = input
+        if let mask {
+            let mono = input.applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: 0,
+                kCIInputContrastKey: 1.7,
+                kCIInputBrightnessKey: -0.08 + (scanGain - 0.55) * 0.45
+            ])
+            let edges = mono.applyingFilter("CIEdges", parameters: [kCIInputIntensityKey: 1.5])
+            let ultrasound = edges.applyingFilter("CIScreenBlendMode", parameters: [
+                kCIInputBackgroundImageKey: mono
+            ]).cropped(to: input.extent)
+            outputImage = ultrasound.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: input,
+                kCIInputMaskImageKey: mask
+            ]).cropped(to: input.extent)
+        }
+        guard let cg = context.createCGImage(outputImage, from: input.extent) else { return }
         let frame = UIImage(cgImage: cg)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.wanted else { return }

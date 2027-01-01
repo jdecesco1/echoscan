@@ -18,7 +18,6 @@ struct ScanConsole: View {
     @StateObject private var camera = ScanCamera()
     @State private var cameraRequested = false
     @State private var frozen = false
-    @State private var frozenDate = Date()
     @State private var frozenImage: UIImage?
     @State private var frozenPose: AnatomyPose?
     @State private var showAnatomy = true
@@ -47,6 +46,7 @@ struct ScanConsole: View {
         .background(ink.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .onDisappear { camera.stop() }
+        .onChange(of: gain) { _, value in camera.setGain(value) }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { camera.stop() }
             if phase == .active && cameraRequested { camera.start() }
@@ -77,71 +77,56 @@ struct ScanConsole: View {
     }
 
     private var scanDisplay: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: frozen)) { timeline in
-            let time = (frozen ? frozenDate : timeline.date).timeIntervalSinceReferenceDate
-            GeometryReader { geo in
-                ZStack {
-                    Color.black
-                    ZStack {
-                        if let image = frozen ? frozenImage : camera.image {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                                .saturation(0)
-                                .brightness((gain - 0.55) * 0.45)
-                                .scaleEffect(16.0 / Double(depth))
-                            if showAnatomy, let pose = frozen ? frozenPose : camera.pose, pose.hasLandmarks {
-                                AnatomyOverlay(pose: pose, zoom: 16.0 / Double(depth))
-                            }
-                            ScanOverlay(phase: time.truncatingRemainder(dividingBy: 3) / 3)
-                        }
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                if let image = frozen ? frozenImage : camera.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .scaleEffect(16.0 / Double(depth))
+                    if showAnatomy, let pose = frozen ? frozenPose : camera.pose, pose.hasLandmarks {
+                        AnatomyOverlay(pose: pose, zoom: 16.0 / Double(depth))
                     }
-                    .clipShape(ScanSector())
-                    ScanOverlay(phase: time.truncatingRemainder(dividingBy: 3) / 3, guidesOnly: true)
-                        .allowsHitTesting(false)
-                    if camera.image == nil && !frozen {
-                        VStack(spacing: 8) {
-                            Image(systemName: "camera.viewfinder")
-                                .font(.system(size: 32, weight: .light))
-                            Text(cameraRequested && camera.message == nil ? "Starting camera…" : "Start camera to scan")
-                                .font(.system(size: 14, weight: .medium))
-                        }
-                        .foregroundStyle(muted)
-                        .accessibilityElement(children: .combine)
+                } else {
+                    VStack(spacing: 8) {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.system(size: 32, weight: .light))
+                        Text(cameraRequested && camera.message == nil ? "Starting camera…" : "Start camera to scan")
+                            .font(.system(size: 14, weight: .medium))
                     }
-                    VStack {
-                        HStack(alignment: .top) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("B MODE")
-                                Text(camera.image != nil || frozen ? "CAMERA FX" : "CAMERA OFF")
-                            }
-                            Spacer()
-                            Text(frozen ? "FROZEN" : "SIMULATION")
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(.black.opacity(0.7), in: Capsule())
-                        }
+                    .foregroundStyle(muted)
+                    .accessibilityElement(children: .combine)
+                }
+                VStack {
+                    HStack(alignment: .top) {
+                        Text(frozen ? "FROZEN" : camera.image != nil ? "CAMERA" : "CAMERA OFF")
                         Spacer()
-                        HStack {
-                            Text("GAIN \(Int(gain * 100))")
-                            Spacer()
-                            Text("DEPTH \(depth) CM")
-                        }
+                        Text("SIMULATION")
                     }
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(mint)
-                    .padding(14)
+                    Spacer()
+                    HStack {
+                        Text("GAIN \(Int(gain * 100))")
+                        Spacer()
+                        Text("DEPTH \(depth) CM")
+                    }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 19))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 19)
-                        .strokeBorder(mint.opacity(0.25), lineWidth: 1)
-                }
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(mint)
+                .padding(10)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                .padding(10)
+                .allowsHitTesting(false)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 19))
+            .overlay {
+                RoundedRectangle(cornerRadius: 19)
+                    .strokeBorder(mint.opacity(0.25), lineWidth: 1)
             }
         }
-        .accessibilityLabel("Simulated ultrasound display")
+        .accessibilityLabel("Camera view with simulated ultrasound on detected body regions")
     }
 
     private var cameraControls: some View {
@@ -155,7 +140,7 @@ struct ScanConsole: View {
                     let pose = frozen ? frozenPose : camera.pose
                     Text(pose?.hasLandmarks == true
                          ? "Landmarks detected · illustrative overlay"
-                         : "Show a hand or upper body to place the overlay.")
+                         : "Show a hand or person for the scan effect.")
                         .font(.footnote)
                         .foregroundStyle(muted)
                 }
@@ -165,7 +150,6 @@ struct ScanConsole: View {
                         frozenImage = nil
                         frozenPose = nil
                     } else {
-                        frozenDate = Date()
                         frozenImage = camera.image
                         frozenPose = camera.pose
                         frozen = true
@@ -252,49 +236,4 @@ struct ScanConsole: View {
     }
 
 
-}
-
-// The fan is purely illustrative and has no physical calibration.
-struct ScanSector: Shape {
-    func path(in rect: CGRect) -> Path {
-        let w = rect.width
-        let h = rect.height
-        var path = Path()
-        path.move(to: CGPoint(x: w * 0.43, y: h * 0.18))
-        path.addQuadCurve(to: CGPoint(x: w * 0.57, y: h * 0.18),
-                          control: CGPoint(x: w * 0.5, y: h * 0.20))
-        path.addLine(to: CGPoint(x: w * 0.91, y: h * 0.77))
-        path.addQuadCurve(to: CGPoint(x: w * 0.09, y: h * 0.77),
-                          control: CGPoint(x: w * 0.5, y: h * 1.08))
-        path.closeSubpath()
-        return path
-    }
-}
-
-struct ScanOverlay: View {
-    var phase: Double
-    var guidesOnly = false
-
-    var body: some View {
-        Canvas { context, size in
-            let w = size.width
-            let h = size.height
-            if guidesOnly {
-                for index in 1...8 {
-                    let y = h * (0.22 + Double(index) * 0.077)
-                    var tick = Path()
-                    tick.move(to: CGPoint(x: w * 0.94, y: y))
-                    tick.addLine(to: CGPoint(x: w * (index.isMultiple(of: 2) ? 0.92 : 0.93), y: y))
-                    context.stroke(tick, with: .color(mint.opacity(0.6)), lineWidth: 1)
-                }
-            } else {
-                let y = h * (0.19 + phase * 0.72)
-                var sweep = Path()
-                sweep.move(to: CGPoint(x: 0, y: y))
-                sweep.addLine(to: CGPoint(x: w, y: y))
-                context.stroke(sweep, with: .color(mint.opacity(0.23)), lineWidth: 1)
-            }
-        }
-        .accessibilityHidden(true)
-    }
 }
