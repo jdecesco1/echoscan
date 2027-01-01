@@ -20,6 +20,8 @@ struct ScanConsole: View {
     @State private var frozen = false
     @State private var frozenDate = Date()
     @State private var frozenImage: UIImage?
+    @State private var frozenPose: AnatomyPose?
+    @State private var showAnatomy = true
     @State private var depth = 12
     @State private var gain = 0.55
 
@@ -32,7 +34,7 @@ struct ScanConsole: View {
                         .frame(height: min(390, max(260, geometry.size.width * 0.94)))
                     sourceControls
                     adjustmentControls
-                    Text("Visual simulation only. This app cannot perform an ultrasound or provide medical information.")
+                    Text("Visual simulation only. Anatomy is drawn from surface landmarks and cannot reveal the inside of a body or provide medical information.")
                         .font(.footnote)
                         .foregroundStyle(muted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -94,6 +96,10 @@ struct ScanConsole: View {
                             PhantomArt(time: time, gain: gain)
                                 .scaleEffect(16.0 / Double(depth))
                         }
+                        if useCamera && showAnatomy,
+                           let pose = frozen ? frozenPose : camera.pose, pose.hasLandmarks {
+                            AnatomyOverlay(pose: pose, zoom: 16.0 / Double(depth))
+                        }
                         ScanOverlay(phase: time.truncatingRemainder(dividingBy: 3) / 3)
                     }
                     .clipShape(ScanSector())
@@ -147,6 +153,19 @@ struct ScanConsole: View {
                     camera.start()
                 }
             }
+            if useCamera {
+                Toggle("Simulated anatomy overlay", isOn: $showAnatomy)
+                    .tint(mint)
+                    .foregroundStyle(.white)
+                if showAnatomy {
+                    let pose = frozen ? frozenPose : camera.pose
+                    Text(pose?.hasLandmarks == true
+                         ? "Landmarks detected · illustrative overlay"
+                         : "Show a hand or upper body to place the overlay.")
+                        .font(.footnote)
+                        .foregroundStyle(muted)
+                }
+            }
             if useCamera, let message = camera.message {
                 Text(message).font(.footnote).foregroundStyle(.orange)
             }
@@ -154,9 +173,11 @@ struct ScanConsole: View {
                 if frozen {
                     frozen = false
                     frozenImage = nil
+                    frozenPose = nil
                 } else {
                     frozenDate = Date()
                     frozenImage = camera.image
+                    frozenPose = camera.pose
                     frozen = true
                 }
             } label: {

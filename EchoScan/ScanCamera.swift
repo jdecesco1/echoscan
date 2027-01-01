@@ -5,6 +5,7 @@ import UIKit
 
 final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     @Published private(set) var image: UIImage?
+    @Published private(set) var pose: AnatomyPose?
     @Published private(set) var message: String?
 
     private let session = AVCaptureSession()
@@ -12,6 +13,8 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
     private let context = CIContext()
     private var configured = false
     private var lastFrameTime = CMTime.zero
+    private var lastPoseTime = CMTime.zero
+    private var latestPose: AnatomyPose?
     // Accessed on the main queue.
     private var wanted = false
 
@@ -40,6 +43,7 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
     func stop() {
         wanted = false
         image = nil
+        pose = nil
         message = nil
         queue.async { [weak self] in
             guard let self, self.session.isRunning else { return }
@@ -62,6 +66,8 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
             }
             if !self.session.isRunning {
                 self.lastFrameTime = .zero
+                self.lastPoseTime = .zero
+                self.latestPose = nil
                 self.session.startRunning()
             }
         }
@@ -98,6 +104,11 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         if lastFrameTime != .zero && CMTimeGetSeconds(timestamp - lastFrameTime) < 0.1 { return }
         lastFrameTime = timestamp
         guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if lastPoseTime == .zero || CMTimeGetSeconds(timestamp - lastPoseTime) >= 0.35 {
+            latestPose = AnatomyPose.detect(in: buffer)
+            lastPoseTime = timestamp
+        }
+        let framePose = latestPose
         let input = CIImage(cvPixelBuffer: buffer)
         let mono = input.applyingFilter("CIColorControls", parameters: [
             kCIInputSaturationKey: 0,
@@ -113,6 +124,7 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
         DispatchQueue.main.async { [weak self] in
             guard let self, self.wanted else { return }
             self.image = frame
+            self.pose = framePose
         }
     }
 }
