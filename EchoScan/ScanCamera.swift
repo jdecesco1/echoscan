@@ -31,12 +31,12 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
                     if granted {
                         self.startSession()
                     } else {
-                        self.message = "Camera access was denied. Enable it in Settings or use Demo."
+                        self.message = "Camera access was denied. Enable it in Settings to scan."
                     }
                 }
             }
         default:
-            message = "Camera access is unavailable. Check Settings or use Demo."
+            message = "Camera access is unavailable. Check Settings to scan."
         }
     }
 
@@ -58,7 +58,7 @@ final class ScanCamera: NSObject, ObservableObject, AVCaptureVideoDataOutputSamp
                 guard self.configure() else {
                     DispatchQueue.main.async {
                         if self.wanted {
-                            self.message = "No usable camera was found. Try Demo on this device."
+                            self.message = "No usable rear camera was found on this device."
                         }
                     }
                     return

@@ -16,7 +16,7 @@ private let muted = Color(red: 0.55, green: 0.65, blue: 0.66)
 struct ScanConsole: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var camera = ScanCamera()
-    @State private var useCamera = false
+    @State private var cameraRequested = false
     @State private var frozen = false
     @State private var frozenDate = Date()
     @State private var frozenImage: UIImage?
@@ -32,7 +32,7 @@ struct ScanConsole: View {
                     header
                     scanDisplay
                         .frame(height: min(390, max(260, geometry.size.width * 0.94)))
-                    sourceControls
+                    cameraControls
                     adjustmentControls
                     Text("Visual simulation only. Anatomy is drawn from surface landmarks and cannot reveal the inside of a body or provide medical information.")
                         .font(.footnote)
@@ -49,7 +49,7 @@ struct ScanConsole: View {
         .onDisappear { camera.stop() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { camera.stop() }
-            if phase == .active && useCamera { camera.start() }
+            if phase == .active && cameraRequested { camera.start() }
         }
     }
 
@@ -83,7 +83,7 @@ struct ScanConsole: View {
                 ZStack {
                     Color.black
                     ZStack {
-                        if useCamera, let image = frozen ? frozenImage : camera.image {
+                        if let image = frozen ? frozenImage : camera.image {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFill()
@@ -92,24 +92,30 @@ struct ScanConsole: View {
                                 .saturation(0)
                                 .brightness((gain - 0.55) * 0.45)
                                 .scaleEffect(16.0 / Double(depth))
-                        } else {
-                            PhantomArt(time: time, gain: gain)
-                                .scaleEffect(16.0 / Double(depth))
+                            if showAnatomy, let pose = frozen ? frozenPose : camera.pose, pose.hasLandmarks {
+                                AnatomyOverlay(pose: pose, zoom: 16.0 / Double(depth))
+                            }
+                            ScanOverlay(phase: time.truncatingRemainder(dividingBy: 3) / 3)
                         }
-                        if useCamera && showAnatomy,
-                           let pose = frozen ? frozenPose : camera.pose, pose.hasLandmarks {
-                            AnatomyOverlay(pose: pose, zoom: 16.0 / Double(depth))
-                        }
-                        ScanOverlay(phase: time.truncatingRemainder(dividingBy: 3) / 3)
                     }
                     .clipShape(ScanSector())
                     ScanOverlay(phase: time.truncatingRemainder(dividingBy: 3) / 3, guidesOnly: true)
                         .allowsHitTesting(false)
+                    if camera.image == nil && !frozen {
+                        VStack(spacing: 8) {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.system(size: 32, weight: .light))
+                            Text(cameraRequested && camera.message == nil ? "Starting camera…" : "Start camera to scan")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        .foregroundStyle(muted)
+                        .accessibilityElement(children: .combine)
+                    }
                     VStack {
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("B MODE")
-                                Text(useCamera && (frozen ? frozenImage != nil : camera.image != nil) ? "CAMERA FX" : "DEMO FX")
+                                Text(camera.image != nil || frozen ? "CAMERA FX" : "CAMERA OFF")
                             }
                             Spacer()
                             Text(frozen ? "FROZEN" : "SIMULATION")
@@ -138,22 +144,10 @@ struct ScanConsole: View {
         .accessibilityLabel("Simulated ultrasound display")
     }
 
-    private var sourceControls: some View {
+    private var cameraControls: some View {
         VStack(alignment: .leading, spacing: 10) {
-            sectionTitle("SCAN SOURCE")
-            HStack(spacing: 10) {
-                sourceButton("Demo", selected: !useCamera) {
-                    useCamera = false
-                    frozen = false
-                    camera.stop()
-                }
-                sourceButton("Camera", selected: useCamera) {
-                    useCamera = true
-                    frozen = false
-                    camera.start()
-                }
-            }
-            if useCamera {
+            sectionTitle("CAMERA")
+            if cameraRequested && camera.message == nil {
                 Toggle("Simulated anatomy overlay", isOn: $showAnatomy)
                     .tint(mint)
                     .foregroundStyle(.white)
@@ -165,34 +159,58 @@ struct ScanConsole: View {
                         .font(.footnote)
                         .foregroundStyle(muted)
                 }
-            }
-            if useCamera, let message = camera.message {
-                Text(message).font(.footnote).foregroundStyle(.orange)
-            }
-            Button {
-                if frozen {
-                    frozen = false
-                    frozenImage = nil
-                    frozenPose = nil
-                } else {
-                    frozenDate = Date()
-                    frozenImage = camera.image
-                    frozenPose = camera.pose
-                    frozen = true
+                Button {
+                    if frozen {
+                        frozen = false
+                        frozenImage = nil
+                        frozenPose = nil
+                    } else {
+                        frozenDate = Date()
+                        frozenImage = camera.image
+                        frozenPose = camera.pose
+                        frozen = true
+                    }
+                } label: {
+                    Label(frozen ? "Resume scan" : "Freeze frame",
+                          systemImage: frozen ? "play.fill" : "pause.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .foregroundStyle(ink)
+                        .background(mint, in: RoundedRectangle(cornerRadius: 14))
                 }
-            } label: {
-                Label(frozen ? "Resume scan" : "Freeze frame",
-                      systemImage: frozen ? "play.fill" : "pause.fill")
-                    .font(.system(size: 17, weight: .bold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .foregroundStyle(ink)
-                    .background(mint, in: RoundedRectangle(cornerRadius: 14))
+                .buttonStyle(.plain)
+                .disabled(camera.image == nil && !frozen)
+                .opacity(camera.image == nil && !frozen ? 0.5 : 1)
+                Button("Stop camera") { stopCamera() }
+                    .font(.subheadline)
+                    .foregroundStyle(muted)
+            } else {
+                if let message = camera.message {
+                    Text(message).font(.footnote).foregroundStyle(.orange)
+                }
+                Button {
+                    cameraRequested = true
+                    camera.start()
+                } label: {
+                    Label(camera.message == nil ? "Start camera" : "Retry camera", systemImage: "camera.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .foregroundStyle(ink)
+                        .background(mint, in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
-            .disabled(useCamera && camera.image == nil && !frozen)
-            .opacity(useCamera && camera.image == nil && !frozen ? 0.5 : 1)
         }
+    }
+
+    private func stopCamera() {
+        cameraRequested = false
+        frozen = false
+        frozenImage = nil
+        frozenPose = nil
+        camera.stop()
     }
 
     private var adjustmentControls: some View {
@@ -233,22 +251,7 @@ struct ScanConsole: View {
             .foregroundStyle(muted)
     }
 
-    private func sourceButton(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 15, weight: .semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 11)
-                .foregroundStyle(selected ? mint : muted)
-                .background(panel, in: RoundedRectangle(cornerRadius: 11))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 11)
-                        .strokeBorder(selected ? mint.opacity(0.7) : .clear, lineWidth: 1)
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
+
 }
 
 // The fan is purely illustrative and has no physical calibration.
@@ -293,63 +296,5 @@ struct ScanOverlay: View {
             }
         }
         .accessibilityHidden(true)
-    }
-}
-
-struct PhantomArt: View {
-    var time: Double
-    var gain: Double
-
-    var body: some View {
-        Canvas { context, size in
-            let w = size.width
-            let h = size.height
-            // Deterministic speckle and irregular contours form an abstract phantom.
-            let seed = Int(time.truncatingRemainder(dividingBy: 1000) * 12)
-            var speckles = Array(repeating: Path(), count: 5)
-            for i in 0..<6500 {
-                let x = randomUnit(i * 3 + seed * 17)
-                let y = randomUnit(i * 3 + 1 + seed * 23)
-                let brightness = randomUnit(i * 3 + 2 + seed * 11)
-                let side = 0.6 + brightness * 1.5
-                let dot = CGRect(x: x * w, y: y * h, width: side, height: side)
-                let bucket = min(4, Int(brightness * 5))
-                speckles[bucket].addEllipse(in: dot)
-            }
-            for index in 0..<5 {
-                let opacity = Double(index + 1) / 5 * gain * 0.75
-                context.fill(speckles[index], with: .color(.white.opacity(opacity)))
-            }
-            let forms: [(Double, Double, Double, Double, Double)] = [
-                (0.50, 0.56, 0.23, 0.22, -0.3),
-                (0.43, 0.49, 0.12, 0.13, 0.7),
-                (0.58, 0.62, 0.13, 0.10, -0.5),
-                (0.38, 0.67, 0.10, 0.08, 0.3)
-            ]
-            for (cx, cy, rx, ry, tilt) in forms {
-                for ring in 0..<8 {
-                    let scale = 0.64 + Double(ring) * 0.055
-                    var contour = Path()
-                    for point in 0...100 {
-                        let angle = Double(point) / 100 * .pi * 2
-                        let ripple = 1 + 0.045 * sin(angle * 7 + Double(ring)) + 0.025 * cos(angle * 13)
-                        let x = rx * scale * cos(angle) * ripple
-                        let y = ry * scale * sin(angle) * ripple
-                        let p = CGPoint(x: (cx + x * cos(tilt) - y * sin(tilt)) * w,
-                                        y: (cy + x * sin(tilt) + y * cos(tilt)) * h)
-                        if point == 0 { contour.move(to: p) } else { contour.addLine(to: p) }
-                    }
-                    contour.closeSubpath()
-                    context.stroke(contour, with: .color(.white.opacity(gain * 0.20)),
-                                   lineWidth: ring.isMultiple(of: 3) ? 1.7 : 0.8)
-                }
-            }
-        }
-        .accessibilityHidden(true)
-    }
-
-    private func randomUnit(_ seed: Int) -> Double {
-        let value = sin(Double(seed) * 12.9898 + 78.233) * 43758.5453
-        return value - floor(value)
     }
 }
